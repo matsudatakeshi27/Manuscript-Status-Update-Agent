@@ -1,3 +1,4 @@
+
 import os
 import sys
 import json
@@ -6,6 +7,7 @@ import smtplib
 import time
 import urllib.request
 import shutil
+
 from datetime import datetime, timezone
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -22,6 +24,7 @@ from paths import (
 
 load_dotenv(ENV_FILE)
 
+
 JOURNALS = [
     "Marketing Science",
     "Management Science",
@@ -32,6 +35,12 @@ JOURNALS = [
     "Production and Operations Management"
 ]
 
+IJRM_NAME = "International Journal of Research in Marketing"
+
+
+# --------------------------------------------------
+# JSON HELPERS
+# --------------------------------------------------
 
 def load_json(filename):
     with open(filename, "r", encoding="utf-8") as f:
@@ -42,6 +51,10 @@ def save_json(filename, data):
     with open(filename, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
+
+# --------------------------------------------------
+# DATE HELPERS
+# --------------------------------------------------
 
 def parse_status_date(date_string):
     if not date_string:
@@ -59,6 +72,7 @@ def parse_status_date(date_string):
                 date_string.strip(),
                 date_format
             ).date()
+
         except ValueError:
             continue
 
@@ -74,6 +88,10 @@ def calculate_days_between(previous_date, new_date):
 
     return (new - previous).days
 
+
+# --------------------------------------------------
+# EMAIL NOTIFICATIONS
+# --------------------------------------------------
 
 def send_notification(
     manuscript,
@@ -157,7 +175,9 @@ Manuscript Monitor Agent
         return True
 
     except Exception as e:
-        print(f"Email failed: {type(e).__name__}: {e}")
+        print(
+            f"Email failed: {type(e).__name__}: {e}"
+        )
         return False
 
     finally:
@@ -168,83 +188,12 @@ Manuscript Monitor Agent
                 pass
 
 
-def retrieve_all_browser_results():
-    """
-    Retrieve results from all seven ScholarOne journals
-    and IJRM before modifying the database.
-
-    If any scraper fails, stop the monitoring run.
-    """
-
-    all_manuscripts = []
-
-    # Run the seven ScholarOne scrapers.
-    for journal in JOURNALS:
-
-        print(f"\nChecking {journal}...")
-
-        subprocess.run(
-            [
-                sys.executable,
-                str(APP_DIR / "fetch_browser_results.py"),
-                journal
-            ],
-            cwd=str(APP_DIR.parent),
-            check=True
-        )
-
-        journal_results = load_json(RESULTS_FILE)
-
-        validate_journal_results(
-            journal_results,
-            journal
-        )
-
-        print(
-            f"Manuscripts retrieved from {journal}: "
-            f"{len(journal_results)}"
-        )
-
-        all_manuscripts.extend(journal_results)
-
-    # Run the separate IJRM Editorial Manager scraper.
-    ijrm_name = "International Journal of Research in Marketing"
-
-    print(f"\nChecking {ijrm_name}...")
-
-    subprocess.run(
-        [
-            sys.executable,
-            str(APP_DIR / "fetch_ijrm_results.py")
-        ],
-        cwd=str(APP_DIR.parent),
-        check=True
-    )
-
-    ijrm_results = load_json(RESULTS_FILE)
-
-    validate_journal_results(
-        ijrm_results,
-        ijrm_name
-    )
-
-    print(
-        f"Manuscripts retrieved from {ijrm_name}: "
-        f"{len(ijrm_results)}"
-    )
-
-    all_manuscripts.extend(ijrm_results)
-
-    print(
-        f"\nTotal manuscripts retrieved: "
-        f"{len(all_manuscripts)}"
-    )
-
-    return all_manuscripts
-
-
+# --------------------------------------------------
+# VALIDATE SCRAPER RESULTS
+# --------------------------------------------------
 
 def validate_journal_results(journal_results, journal):
+
     if not isinstance(journal_results, list):
         raise ValueError(
             f"Invalid browser results for {journal}."
@@ -252,8 +201,7 @@ def validate_journal_results(journal_results, journal):
 
     if not journal_results:
         raise ValueError(
-            f"No manuscripts retrieved for {journal}. "
-            "Database was not modified."
+            f"No manuscripts retrieved for {journal}."
         )
 
     for item in journal_results:
@@ -275,10 +223,189 @@ def validate_journal_results(journal_results, journal):
         if item.get("journal") != journal:
             raise ValueError(
                 f"Journal mismatch in browser results for "
-                f"{journal}. Database was not modified."
+                f"{journal}."
             )
 
 
+# --------------------------------------------------
+# RUN ONE SCRAPER INDEPENDENTLY
+# --------------------------------------------------
+
+def run_one_scraper(journal, command):
+    """
+    Run one journal scraper independently.
+
+    A failure in this scraper does not stop other journals.
+
+    The shared results file is removed before each run
+    to prevent accidentally loading stale results.
+    """
+
+    print(f"\n{'=' * 60}")
+    print(f"Checking {journal}...")
+    print(f"{'=' * 60}")
+
+    # Remove previous scraper output to avoid stale results.
+    try:
+        if os.path.exists(RESULTS_FILE):
+            os.remove(RESULTS_FILE)
+
+    except Exception as e:
+        print(
+            f"Could not clear previous results for "
+            f"{journal}: {e}"
+        )
+        return None
+
+    try:
+        result = subprocess.run(
+            command,
+            cwd=str(APP_DIR.parent),
+            check=False
+        )
+
+        if result.returncode != 0:
+            print(
+                f"FAILED: {journal} scraper exited "
+                f"with return code {result.returncode}."
+            )
+            return None
+
+        if not os.path.exists(RESULTS_FILE):
+            print(
+                f"FAILED: {journal} scraper did not "
+                f"produce a results file."
+            )
+            return None
+
+        journal_results = load_json(RESULTS_FILE)
+
+        validate_journal_results(
+            journal_results,
+            journal
+        )
+
+        print(
+            f"SUCCESS: Retrieved "
+            f"{len(journal_results)} manuscripts "
+            f"from {journal}."
+        )
+
+        return journal_results
+
+    except Exception as e:
+        print(
+            f"FAILED: {journal}: "
+            f"{type(e).__name__}: {e}"
+        )
+        return None
+
+
+# --------------------------------------------------
+# RETRIEVE ALL JOURNAL RESULTS
+# --------------------------------------------------
+
+def retrieve_all_browser_results():
+    """
+    Run all seven ScholarOne scrapers and the IJRM scraper.
+
+    Each scraper is independent.
+
+    If one scraper fails, the remaining scrapers
+    continue running.
+
+    Only successfully retrieved results are returned.
+    """
+
+    all_manuscripts = []
+
+    successful_journals = []
+    failed_journals = []
+
+    # ----------------------------------------------
+    # Seven ScholarOne journals
+    # ----------------------------------------------
+
+    for journal in JOURNALS:
+
+        command = [
+            sys.executable,
+            str(APP_DIR / "fetch_browser_results.py"),
+            journal
+        ]
+
+        journal_results = run_one_scraper(
+            journal,
+            command
+        )
+
+        if journal_results is None:
+            failed_journals.append(journal)
+            continue
+
+        successful_journals.append(journal)
+        all_manuscripts.extend(journal_results)
+
+    # ----------------------------------------------
+    # IJRM Editorial Manager
+    # ----------------------------------------------
+
+    print(f"\n{'=' * 60}")
+    print(f"Checking {IJRM_NAME}...")
+    print(f"{'=' * 60}")
+
+    ijrm_command = [
+        sys.executable,
+        str(APP_DIR / "fetch_ijrm_results.py")
+    ]
+
+    ijrm_results = run_one_scraper(
+        IJRM_NAME,
+        ijrm_command
+    )
+
+    if ijrm_results is None:
+        failed_journals.append(IJRM_NAME)
+
+    else:
+        successful_journals.append(IJRM_NAME)
+        all_manuscripts.extend(ijrm_results)
+
+    # ----------------------------------------------
+    # Summary
+    # ----------------------------------------------
+
+    print("\n" + "=" * 60)
+    print("SCRAPING SUMMARY")
+    print("=" * 60)
+
+    print(
+        f"Successful journals: "
+        f"{len(successful_journals)}"
+    )
+
+    for journal in successful_journals:
+        print(f"  SUCCESS: {journal}")
+
+    print(
+        f"\nFailed journals: "
+        f"{len(failed_journals)}"
+    )
+
+    for journal in failed_journals:
+        print(f"  FAILED: {journal}")
+
+    print(
+        f"\nTotal manuscripts retrieved: "
+        f"{len(all_manuscripts)}"
+    )
+
+    return all_manuscripts, failed_journals
+
+
+# --------------------------------------------------
+# PROCESS RESULTS AND UPDATE DATABASE
+# --------------------------------------------------
 
 def process_browser_results():
 
@@ -289,10 +416,30 @@ def process_browser_results():
         True
     )
 
-    print("Starting manuscript monitoring...")
+    print("\nStarting manuscript monitoring...")
 
-    # Retrieve all eight journals before touching the database.
-    new_manuscripts = retrieve_all_browser_results()
+    # Retrieve each journal independently.
+    new_manuscripts, failed_journals = (
+        retrieve_all_browser_results()
+    )
+
+    # If every scraper failed, do not touch the database.
+    if not new_manuscripts:
+
+        print(
+            "\nNo successful scraper results were retrieved."
+        )
+
+        print(
+            "Database was not modified."
+        )
+
+        return
+
+    print(
+        f"\nProcessing {len(new_manuscripts)} "
+        f"retrieved manuscripts..."
+    )
 
     manuscripts = load_json(DATABASE_FILE)
 
@@ -311,7 +458,10 @@ def process_browser_results():
         if not manuscript.get("journal"):
             manuscript["journal"] = "Marketing Science"
 
-    # Identify records using both journal and manuscript ID.
+    # ----------------------------------------------
+    # Identify existing records
+    # ----------------------------------------------
+
     existing = {}
     record_indices = {}
 
@@ -332,6 +482,10 @@ def process_browser_results():
 
     now = datetime.now(timezone.utc).isoformat()
 
+    # ----------------------------------------------
+    # Process retrieved manuscripts
+    # ----------------------------------------------
+
     for item in new_manuscripts:
 
         journal = item["journal"]
@@ -342,8 +496,9 @@ def process_browser_results():
 
         key = (journal, manuscript_id)
 
-        # First time seeing a manuscript:
-        # save its baseline without sending an email.
+        # ------------------------------------------
+        # First time seeing a manuscript
+        # ------------------------------------------
 
         if key not in existing:
 
@@ -378,9 +533,13 @@ def process_browser_results():
         manuscript = existing[key]
 
         previous_status = manuscript["status"]
-        previous_status_date = manuscript.get("status_date") or ""
+        previous_status_date = (
+            manuscript.get("status_date") or ""
+        )
 
-        # No status change.
+        # ------------------------------------------
+        # No status change
+        # ------------------------------------------
 
         if previous_status == new_status:
 
@@ -395,12 +554,17 @@ def process_browser_results():
 
             continue
 
-        # A status change was detected.
+        # ------------------------------------------
+        # Status change detected
+        # ------------------------------------------
 
         print(
-            f"Status change detected: [{journal}] "
-            f"{manuscript_id} "
-            f"({previous_status} -> {new_status})"
+            f"\nSTATUS CHANGE DETECTED: [{journal}] "
+            f"{manuscript_id}"
+        )
+
+        print(
+            f"  {previous_status} -> {new_status}"
         )
 
         updated_record = dict(manuscript)
@@ -421,11 +585,14 @@ def process_browser_results():
             "timestamp": now
         })
 
-        # If notifications are disabled, update without email.
+        # ------------------------------------------
+        # Notifications disabled
+        # ------------------------------------------
 
         if not notifications_enabled:
 
             index = record_indices[key]
+
             manuscripts[index] = updated_record
             existing[key] = updated_record
 
@@ -436,8 +603,9 @@ def process_browser_results():
 
             continue
 
-        # Send email before updating the database.
-        # If email fails, the old status is preserved.
+        # ------------------------------------------
+        # Send email before updating database
+        # ------------------------------------------
 
         email_sent = send_notification(
             updated_record,
@@ -450,41 +618,69 @@ def process_browser_results():
         if email_sent:
 
             index = record_indices[key]
+
             manuscripts[index] = updated_record
             existing[key] = updated_record
 
             print(
-                f"Status updated: [{journal}] {manuscript_id}"
+                f"Status updated: "
+                f"[{journal}] {manuscript_id}"
             )
 
         else:
 
             print(
                 "Status not updated. Notification will be "
-                f"retried on the next check: [{journal}] "
-                f"{manuscript_id}"
+                f"retried on the next check: "
+                f"[{journal}] {manuscript_id}"
             )
+
+    # ----------------------------------------------
+    # Save database
+    # ----------------------------------------------
 
     save_json(DATABASE_FILE, manuscripts)
 
-    print("\nManuscript database saved.")
+    print("\n" + "=" * 60)
+    print("MONITORING SUMMARY")
+    print("=" * 60)
+
+    print("Manuscript database saved.")
     print("Monitoring completed.")
 
+    if failed_journals:
 
+        print("\nWARNING: Some journals failed:")
+
+        for journal in failed_journals:
+            print(f"  - {journal}")
+
+        print(
+            "\nSuccessfully retrieved journals were "
+            "still processed."
+        )
+
+    else:
+        print("\nAll eight journals completed successfully.")
+
+
+# --------------------------------------------------
+# ENSURE OPENCLAW BROWSER IS RUNNING
+# --------------------------------------------------
 
 def ensure_openclaw_browser():
     """Ensure the OpenClaw browser is running before monitoring."""
-
-    import shutil
-    import time
-    import urllib.request
 
     cdp_url = "http://127.0.0.1:18800/json/version"
 
     def browser_is_available():
         try:
-            with urllib.request.urlopen(cdp_url, timeout=3):
+            with urllib.request.urlopen(
+                cdp_url,
+                timeout=3
+            ):
                 return True
+
         except Exception:
             return False
 
@@ -495,7 +691,7 @@ def ensure_openclaw_browser():
 
     print("OpenClaw browser is not running. Starting it...")
 
-    # Find OpenClaw CLI on this machine.
+    # Find OpenClaw CLI.
     openclaw_path = shutil.which("openclaw")
 
     if not openclaw_path:
@@ -519,14 +715,20 @@ def ensure_openclaw_browser():
         )
 
         if result.returncode != 0:
-            print("OpenClaw startup command returned an error:")
+            print(
+                "OpenClaw startup command returned an error:"
+            )
             print(result.stderr or result.stdout)
 
     except subprocess.TimeoutExpired:
-        print("Browser startup command timed out. Checking connection...")
+        print(
+            "Browser startup command timed out. "
+            "Checking connection..."
+        )
 
-    # Wait up to 60 seconds for the browser to become available.
+    # Wait up to 60 seconds for browser availability.
     for _ in range(60):
+
         if browser_is_available():
             print("OpenClaw browser started successfully.")
             return
@@ -534,13 +736,20 @@ def ensure_openclaw_browser():
         time.sleep(1)
 
     raise RuntimeError(
-        "Could not start OpenClaw browser. Check that OpenClaw "
-        "is installed, configured, and its gateway is running."
+        "Could not start OpenClaw browser. Check that "
+        "OpenClaw is installed, configured, and its "
+        "gateway is running."
     )
 
 
+# --------------------------------------------------
+# MAIN
+# --------------------------------------------------
+
 def main():
+
     ensure_openclaw_browser()
+
     process_browser_results()
 
 

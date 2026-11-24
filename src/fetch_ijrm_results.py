@@ -71,7 +71,6 @@ def connect_browser(p):
 
     print("\nConnecting to OpenClaw browser...")
 
-    # First, try connecting to an existing browser.
     try:
         browser = p.chromium.connect_over_cdp(
             CDP_URL,
@@ -84,7 +83,6 @@ def connect_browser(p):
     except Exception:
         print("OpenClaw browser is not reachable.")
 
-    # Start OpenClaw browser.
     print("\nStarting OpenClaw browser...")
 
     try:
@@ -113,7 +111,6 @@ def connect_browser(p):
             "The OpenClaw browser start command timed out."
         ) from exc
 
-    # Retry the connection.
     print("\nWaiting for OpenClaw browser to become available...")
 
     deadline = time.monotonic() + 60
@@ -186,29 +183,37 @@ def print_login_diagnostics(page):
 # IJRM LOGIN
 # --------------------------------------------------
 
-
 def accept_cookies(page):
     print("\nChecking for cookie consent banner...")
 
     for frame in page.frames:
         try:
-            # Try the OneTrust accept button.
-            button = frame.locator("#onetrust-accept-btn-handler")
+            button = frame.locator(
+                "#onetrust-accept-btn-handler"
+            )
 
             if button.count() and button.first.is_visible():
-                button.first.evaluate("(element) => element.click()")
+                button.first.evaluate(
+                    "(element) => element.click()"
+                )
+
                 print("Accepted cookies using OneTrust button.")
                 page.wait_for_timeout(2000)
                 return
 
-            # Fallback: find the button by its text.
             button = frame.get_by_role(
                 "button",
-                name=re.compile(r"accept all cookies", re.IGNORECASE)
+                name=re.compile(
+                    r"accept all cookies",
+                    re.IGNORECASE
+                )
             )
 
             if button.count() and button.first.is_visible():
-                button.first.evaluate("(element) => element.click()")
+                button.first.evaluate(
+                    "(element) => element.click()"
+                )
+
                 print("Accepted cookies using button text.")
                 page.wait_for_timeout(2000)
                 return
@@ -217,7 +222,6 @@ def accept_cookies(page):
             print(f"Cookie handler check: {exc}")
             continue
 
-    # Check whether the overlay is still visible.
     overlay = page.locator(".onetrust-pc-dark-filter")
 
     if overlay.count() and overlay.first.is_visible():
@@ -244,15 +248,27 @@ def login(page, username, password):
 
     print("Page title:", page.title())
 
+    # Find the Author Main Menu.
+    # Frames may be replaced during navigation, so
+    # ignore frames that become detached.
     def find_dashboard():
         for frame in page.frames:
-            dashboard = frame.locator("#twoColLayoutItems")
+            try:
+                if frame.is_detached():
+                    continue
 
-            if (
-                dashboard.count() > 0
-                and dashboard.first.is_visible()
-            ):
-                return frame
+                dashboard = frame.locator(
+                    "#twoColLayoutItems"
+                )
+
+                if (
+                    dashboard.count() > 0
+                    and dashboard.first.is_visible()
+                ):
+                    return frame
+
+            except Exception:
+                continue
 
         return None
 
@@ -268,9 +284,15 @@ def login(page, username, password):
 
     for frame in page.frames:
         try:
-            if "logout" in frame.locator("body").inner_text().lower():
+            if frame.is_detached():
+                continue
+
+            if "logout" in frame.locator(
+                "body"
+            ).inner_text().lower():
                 logged_in = True
                 break
+
         except Exception:
             continue
 
@@ -302,23 +324,45 @@ def login(page, username, password):
             "was not found."
         )
 
-    # If not logged in, locate the login frame.
+    # Locate the login frame.
     print("Not logged in. Looking for login frame...")
 
     login_frame = None
 
     for frame in page.frames:
-        if re.search(r"/login\.asp", frame.url, re.IGNORECASE):
-            login_frame = frame
-            break
+        try:
+            if frame.is_detached():
+                continue
+
+            if re.search(
+                r"/login\.asp",
+                frame.url,
+                re.IGNORECASE
+            ):
+                login_frame = frame
+                break
+
+        except Exception:
+            continue
 
     if login_frame is None:
         page.wait_for_timeout(5000)
 
         for frame in page.frames:
-            if re.search(r"/login\.asp", frame.url, re.IGNORECASE):
-                login_frame = frame
-                break
+            try:
+                if frame.is_detached():
+                    continue
+
+                if re.search(
+                    r"/login\.asp",
+                    frame.url,
+                    re.IGNORECASE
+                ):
+                    login_frame = frame
+                    break
+
+            except Exception:
+                continue
 
     if login_frame is None:
         raise RuntimeError(
@@ -361,12 +405,18 @@ def login(page, username, password):
 
     print("Clicking Author Login...")
 
-    login_frame.locator(
+    login_button = login_frame.locator(
         '#emLoginButtonsDiv input[name="authorLogin"]'
-    ).click()
+    )
 
-    # Wait for the Author Main Menu.
-    for _ in range(30):
+    login_button.click()
+
+    print("Waiting for Editorial Manager login...")
+
+    # IMPORTANT:
+    # Do not reuse login_frame after clicking.
+    # Editorial Manager may detach or replace it.
+    for _ in range(60):
         page.wait_for_timeout(1000)
 
         dashboard_frame = find_dashboard()
@@ -377,7 +427,7 @@ def login(page, username, password):
 
     raise RuntimeError(
         "Login was submitted, but the Author dashboard "
-        "did not appear."
+        "did not appear within 60 seconds."
     )
 
 
@@ -387,6 +437,12 @@ def login(page, username, password):
 
 def discover_queues(frame):
     print("\nDiscovering available IJRM manuscript queues...")
+
+    if frame.is_detached():
+        raise RuntimeError(
+            "The IJRM dashboard frame was detached "
+            "before queue discovery."
+        )
 
     menu = frame.locator("#twoColLayoutItems")
 
@@ -496,7 +552,9 @@ def scrape_table_page(page, queue_name):
 
     headers = [
         h.strip()
-        for h in table.locator("thead th").all_inner_texts()
+        for h in table.locator(
+            "thead th"
+        ).all_inner_texts()
     ]
 
     id_index = get_column_index(
@@ -539,7 +597,9 @@ def scrape_table_page(page, queue_name):
     rows = table.locator("tbody tr")
 
     for i in range(rows.count()):
-        cells = rows.nth(i).locator("td").all_inner_texts()
+        cells = rows.nth(i).locator(
+            "td"
+        ).all_inner_texts()
 
         if not cells:
             continue
@@ -626,7 +686,10 @@ def scrape_queue(frame, queue):
     if table.count() == 0:
         print("  No manuscript table found.")
         print("  Current frame URL:", frame.url)
-        print("  Page text:", frame.locator("body").inner_text()[:2000])
+        print(
+            "  Page text:",
+            frame.locator("body").inner_text()[:2000]
+        )
         return []
 
     total_pages = get_pagination_info(frame)
@@ -726,15 +789,15 @@ def main():
         page = context.new_page()
 
         try:
-            # Log in or detect an existing logged-in session.
             dashboard_frame = login(
                 page,
                 username,
                 password
             )
 
-            # Discover clickable manuscript queues.
-            queues = discover_queues(dashboard_frame)
+            queues = discover_queues(
+                dashboard_frame
+            )
 
             if not queues:
                 raise RuntimeError(
@@ -743,7 +806,6 @@ def main():
 
             all_records = []
 
-            # Scrape each queue.
             for queue in queues:
                 records = scrape_queue(
                     dashboard_frame,
@@ -752,7 +814,6 @@ def main():
 
                 all_records.extend(records)
 
-            # Save results only if manuscripts were extracted.
             save_results(all_records)
 
             print(
