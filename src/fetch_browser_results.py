@@ -65,7 +65,10 @@ QUEUE_PATTERN = re.compile(
 
 async def connect_browser(p):
     try:
-        return await p.chromium.connect_over_cdp(CDP_URL)
+        return await p.chromium.connect_over_cdp(
+            CDP_URL,
+            no_defaults=True
+        )
     except Exception as exc:
         raise RuntimeError(
             "Could not connect to OpenClaw browser. "
@@ -264,18 +267,27 @@ async def set_page_size(page):
 async def scrape_current_table(page, source, journal):
     for attempt in range(5):
         try:
-            await page.locator(
-                "#authorDashboardQueue"
-            ).wait_for(
+            table = page.locator("#authorDashboardQueue")
+
+            await table.wait_for(
                 state="visible",
                 timeout=15000,
             )
 
             await set_page_size(page)
+
             await page.wait_for_timeout(2000)
 
-            records = await page.locator(
-                "#authorDashboardQueue tbody tr"
+            # Reacquire the table locator after any refresh.
+            table = page.locator("#authorDashboardQueue")
+
+            await table.wait_for(
+                state="visible",
+                timeout=15000,
+            )
+
+            records = await table.locator(
+                "tbody tr"
             ).evaluate_all(
                 r"""(rows, args) => rows.map(row => {
                     const id = row.querySelector(
@@ -344,13 +356,13 @@ async def scrape_current_table(page, source, journal):
 
             return records
 
-        except Exception:
+        except Exception as exc:
             if attempt == 4:
                 raise
 
             print(
-                f"Table refresh detected "
-                f"(attempt {attempt + 1}/5). Retrying..."
+                f"Table refresh or navigation detected "
+                f"(attempt {attempt + 1}/5): {exc}"
             )
 
             await page.wait_for_timeout(3000)

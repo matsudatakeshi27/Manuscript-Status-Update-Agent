@@ -74,7 +74,8 @@ def connect_browser(p):
     try:
         browser = p.chromium.connect_over_cdp(
             CDP_URL,
-            timeout=5000
+            timeout=5000,
+            no_defaults=True
         )
 
         print("Connected to existing OpenClaw browser.")
@@ -120,7 +121,8 @@ def connect_browser(p):
         try:
             browser = p.chromium.connect_over_cdp(
                 CDP_URL,
-                timeout=5000
+                timeout=5000,
+                no_defaults=True
             )
 
             print("Successfully connected to OpenClaw browser.")
@@ -135,7 +137,6 @@ def connect_browser(p):
         "starting it and retrying for 60 seconds. "
         f"Last error: {last_error}"
     )
-
 
 # --------------------------------------------------
 # LOGIN DIAGNOSTICS
