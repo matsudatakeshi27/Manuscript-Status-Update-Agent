@@ -544,6 +544,7 @@ def get_column_index(headers, expected):
     return None
 
 
+
 def scrape_table_page(page, queue_name):
     table = page.locator("#datatable")
 
@@ -566,6 +567,10 @@ def scrape_table_page(page, queue_name):
         headers, "Title"
     )
 
+    submitted_index = get_column_index(
+        headers, "Initial Date Submitted"
+    )
+
     date_index = get_column_index(
         headers, "Status Date"
     )
@@ -577,6 +582,7 @@ def scrape_table_page(page, queue_name):
     required = {
         "Manuscript Number": id_index,
         "Title": title_index,
+        "Initial Date Submitted": submitted_index,
         "Status Date": date_index,
         "Current Status": status_index,
     }
@@ -612,6 +618,7 @@ def scrape_table_page(page, queue_name):
 
         manuscript_id = cells[id_index].strip()
         title = cells[title_index].strip()
+        submitted_date = cells[submitted_index].strip()
         status_date = cells[date_index].strip()
         status = cells[status_index].strip()
 
@@ -622,6 +629,7 @@ def scrape_table_page(page, queue_name):
             "manuscript_id": manuscript_id,
             "title": title,
             "status": status,
+            "submitted_date": normalize_date(submitted_date),
             "status_date": normalize_date(status_date),
             "source": queue_name,
             "journal": JOURNAL_NAME,

@@ -302,9 +302,18 @@ async def scrape_current_table(page, source, journal):
                         'td[data-label="status"]'
                     );
 
+                    const submittedCell = row.querySelector(
+                        'td[data-label="submitted"]'
+                    );
+
                     if (!id || !title || !statusCell) {
                         return null;
                     }
+
+                    // Extract the submitted date from its own column.
+                    const submittedDate = submittedCell
+                        ? submittedCell.innerText.trim()
+                        : null;
 
                     const statusSpans = Array.from(
                         statusCell.querySelectorAll(
@@ -340,6 +349,7 @@ async def scrape_current_table(page, source, journal):
                         status_date: dateMatch
                             ? dateMatch[1]
                             : null,
+                        submitted_date: submittedDate || null,
                         source: args.source,
                         journal: args.journal
                     };
@@ -368,6 +378,7 @@ async def scrape_current_table(page, source, journal):
             await page.wait_for_timeout(3000)
 
     return []
+
 
 
 async def scrape_journal(page, journal):

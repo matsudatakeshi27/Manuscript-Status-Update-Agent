@@ -8,7 +8,7 @@ import time
 import urllib.request
 import shutil
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from dotenv import load_dotenv
@@ -89,6 +89,7 @@ def calculate_days_between(previous_date, new_date):
     return (new - previous).days
 
 
+
 # --------------------------------------------------
 # EMAIL NOTIFICATIONS
 # --------------------------------------------------
@@ -112,21 +113,49 @@ def send_notification(
         print("Error: Missing email configuration.")
         return False
 
-    days_elapsed = calculate_days_between(
-        previous_status_date,
-        new_status_date
-    )
+    submitted_date = manuscript.get("submitted_date")
 
-    if days_elapsed is not None:
-        duration_text = f"It took {days_elapsed} days"
-    else:
-        duration_text = (
-            "The elapsed time could not be calculated "
-            "because one or both status dates are unavailable"
+    # Case 1: First observation — manuscript was submitted.
+    if not previous_status:
+        previous_status_date = submitted_date
+
+        days_elapsed = calculate_days_between(
+            submitted_date,
+            new_status_date
         )
 
-    previous_date_text = previous_status_date or "Unavailable"
-    new_date_text = new_status_date or "Unavailable"
+        if days_elapsed is not None:
+            duration_text = (
+                f"Submitted on {submitted_date}, "
+                f"and after {days_elapsed} days from submission, "
+                f"its status is now '{new_status}'"
+            )
+        else:
+            duration_text = (
+                f"Submitted on {submitted_date or 'Unavailable'}. "
+                "The elapsed time since submission could not be calculated."
+            )
+
+    # Case 2: Existing manuscript changed status.
+    else:
+        days_elapsed = calculate_days_between(
+            previous_status_date,
+            new_status_date
+        )
+
+        previous_date_text = previous_status_date or "Unavailable"
+        new_date_text = new_status_date or "Unavailable"
+
+        if days_elapsed is not None:
+            duration_text = (
+                f"It took {days_elapsed} days, "
+                f"from {previous_date_text} to {new_date_text}"
+            )
+        else:
+            duration_text = (
+                "The elapsed time could not be calculated "
+                "because one or both status dates are unavailable"
+            )
 
     journal_name = manuscript["journal"]
 
@@ -136,9 +165,9 @@ def send_notification(
 
     body = f"""Hello,
 
-This paper titled '{manuscript['title']}' in the journal '{journal_name}' has changed its status from '{previous_status}' to '{new_status}'.
+This paper titled '{manuscript['title']}' in the journal '{journal_name}' has changed its status to '{new_status}'.
 
-{duration_text}, from {previous_date_text} to {new_date_text}.
+{duration_text}.
 
 Manuscript ID: {manuscript['manuscript_id']}
 
@@ -186,6 +215,212 @@ Manuscript Monitor Agent
                 server.quit()
             except Exception:
                 pass
+
+
+
+# --------------------------------------------------
+# WEEKLY MANUSCRIPT SUMMARY
+# --------------------------------------------------
+
+COMPLETED_STATUSES = {
+    "reject",
+    "reject & resubmit",
+    "reject and resubmit",
+    "accept",
+    "conditional accept",
+    "conditionally accept",
+    "unconditional accept",
+    "ed desk reject",
+    "straight reject",
+    "eic desk reject",
+    "immediate reject",
+    "withdrawn",
+    "completed - accept",
+}
+
+WEEKLY_STATE_FILE = os.path.join(
+    os.path.dirname(DATABASE_FILE),
+    "weekly_summary_last_sent.txt"
+)
+
+
+def get_active_manuscripts(manuscripts):
+
+    active = []
+
+    for manuscript in manuscripts:
+
+        status = " ".join(
+            manuscript.get("status", "").strip().lower().split()
+        )
+
+        if status not in COMPLETED_STATUSES:
+            active.append(manuscript)
+
+    return sorted(
+        active,
+        key=lambda m: (
+            m.get("journal", ""),
+            parse_status_date(m.get("submitted_date")) or date.max
+        )
+    )
+
+
+def build_weekly_summary(manuscripts):
+
+    today = datetime.now().astimezone().date()
+
+    active = get_active_manuscripts(manuscripts)
+
+    missing_dates = sum(
+        1 for m in active
+        if not parse_status_date(m.get("submitted_date"))
+    )
+
+    lines = [
+        "WEEKLY MANUSCRIPT STATUS SUMMARY",
+        "=" * 65,
+        f"Report date: {today.strftime('%d %B %Y')}",
+        "",
+        f"Total manuscripts tracked: {len(manuscripts)}",
+        f"Active manuscripts: {len(active)}",
+        f"Missing submission dates: {missing_dates}",
+        "",
+        "=" * 65,
+        "ACTIVE MANUSCRIPTS",
+        "=" * 65,
+    ]
+
+    if not active:
+        lines.append("No active manuscripts found.")
+
+    for i, manuscript in enumerate(active, start=1):
+
+        title = " ".join(
+            manuscript.get("title", "").split()
+        )
+
+        submitted_date = manuscript.get("submitted_date", "")
+        parsed_date = parse_status_date(submitted_date)
+
+        if parsed_date:
+            days_since = (today - parsed_date).days
+            submitted_display = parsed_date.strftime("%d %b %Y")
+            age_display = f"{days_since} days"
+        else:
+            submitted_display = "Unavailable"
+            age_display = "Unavailable"
+
+        last_checked = manuscript.get("last_checked", "")
+
+        if last_checked:
+            try:
+                checked = datetime.fromisoformat(last_checked)
+
+                if checked.tzinfo:
+                    checked = checked.astimezone(timezone.utc)
+
+                checked_display = checked.strftime(
+                    "%d %b %Y, %H:%M UTC"
+                )
+
+            except ValueError:
+                checked_display = last_checked
+        else:
+            checked_display = "Unavailable"
+
+        lines.extend([
+            "",
+            f"{i}. {title}",
+            f"   Journal: {manuscript.get('journal', 'Unknown')}",
+            f"   Manuscript ID: {manuscript.get('manuscript_id', 'Unknown')}",
+            f"   Status: {manuscript.get('status', 'Unknown')}",
+            f"   Submitted: {submitted_display}",
+            f"   Days since submission: {age_display}",
+            f"   Last checked: {checked_display}",
+            "-" * 65,
+        ])
+
+    lines.extend([
+        "",
+        "This is an automatically generated weekly report."
+    ])
+
+    return "\n".join(lines), active, missing_dates
+
+
+def send_weekly_summary(force=False, mark_sent=True):
+
+    now = datetime.now().astimezone()
+    today = now.date()
+
+    # Normally, only send on Monday at or after 10 AM.
+    if not force:
+        if now.weekday() != 0 or now.hour < 10:
+            return
+
+    # Prevent duplicate emails during the same week.
+    week_key = now.strftime("%G-W%V")
+
+    if os.path.exists(WEEKLY_STATE_FILE):
+        with open(WEEKLY_STATE_FILE, "r") as f:
+            last_sent = f.read().strip()
+
+        if last_sent == week_key and not force:
+            print("Weekly summary already sent this week.")
+            return
+
+    manuscripts = load_json(DATABASE_FILE)
+
+    if not isinstance(manuscripts, list):
+        raise ValueError("Manuscript database must be a JSON list.")
+
+    body, active, missing_dates = build_weekly_summary(manuscripts)
+
+    gmail_address = os.getenv("GMAIL_ADDRESS")
+    gmail_password = os.getenv("GMAIL_APP_PASSWORD")
+    recipient = os.getenv("NOTIFICATION_EMAIL")
+
+    if not all([gmail_address, gmail_password, recipient]):
+        raise ValueError("Missing Gmail configuration in .env")
+
+    subject = (
+        f"Weekly Manuscript Summary - "
+        f"{today.strftime('%d %b %Y')} "
+        f"({len(active)} active)"
+    )
+
+    message = MIMEMultipart()
+    message["From"] = gmail_address
+    message["To"] = recipient
+    message["Subject"] = subject
+
+    message.attach(MIMEText(body, "plain", "utf-8"))
+
+    print("\nSending weekly manuscript summary...")
+
+    with smtplib.SMTP(
+        "smtp.gmail.com", 587, timeout=30
+    ) as server:
+
+        server.starttls()
+        server.login(gmail_address, gmail_password)
+
+        server.sendmail(
+            gmail_address,
+            recipient,
+            message.as_string()
+        )
+
+    # Record successful delivery only.
+    if mark_sent:
+        with open(WEEKLY_STATE_FILE, "w") as f:
+            f.write(week_key)
+
+    print("Weekly summary email sent successfully.")
+    print(f"Active manuscripts: {len(active)}")
+    print(f"Missing submission dates: {missing_dates}")
+
 
 
 # --------------------------------------------------
@@ -493,6 +728,7 @@ def process_browser_results():
         title = item["title"]
         new_status = item["status"]
         new_status_date = item.get("status_date") or ""
+        submitted_date = item.get("submitted_date") or ""
 
         key = (journal, manuscript_id)
 
@@ -508,6 +744,7 @@ def process_browser_results():
                 "title": title,
                 "status": new_status,
                 "status_date": new_status_date,
+		"submitted_date": submitted_date,
                 "last_checked": now,
                 "status_history": [
                     {
@@ -545,6 +782,10 @@ def process_browser_results():
 
             manuscript["title"] = title
             manuscript["status_date"] = new_status_date
+
+            if submitted_date:
+                manuscript["submitted_date"] = submitted_date
+
             manuscript["last_checked"] = now
 
             print(
@@ -573,6 +814,10 @@ def process_browser_results():
         updated_record["title"] = title
         updated_record["status"] = new_status
         updated_record["status_date"] = new_status_date
+        updated_record["submitted_date"] = (
+            submitted_date
+            or manuscript.get("submitted_date", "")
+        )
         updated_record["last_checked"] = now
 
         updated_record["status_history"] = list(
@@ -748,9 +993,29 @@ def ensure_openclaw_browser():
 
 def main():
 
-    ensure_openclaw_browser()
+    # Allow testing the weekly email without running browser monitoring.
+    if "--test-weekly-email" in sys.argv:
+        send_weekly_summary(
+            force=True,
+            mark_sent=False
+        )
+        return
 
-    process_browser_results()
+    try:
+        ensure_openclaw_browser()
+        process_browser_results()
+
+    finally:
+        # Run the weekly report after monitoring.
+        # If monitoring fails, still attempt the weekly email.
+        try:
+            send_weekly_summary()
+
+        except Exception as e:
+            print(
+                f"Weekly summary failed: "
+                f"{type(e).__name__}: {e}"
+            )
 
 
 if __name__ == "__main__":
