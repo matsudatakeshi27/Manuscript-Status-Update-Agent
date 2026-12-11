@@ -7,6 +7,7 @@ import smtplib
 import time
 import urllib.request
 import shutil
+import re
 
 from datetime import datetime, timezone, date
 from email.mime.text import MIMEText
@@ -244,26 +245,95 @@ WEEKLY_STATE_FILE = os.path.join(
 )
 
 
-def get_active_manuscripts(manuscripts):
+def get_latest_manuscript_versions(manuscripts):
+    """
+    Keep only the newest revision of each manuscript.
 
-    active = []
+    Examples:
+        MKSC-22-0442       -> revision 0
+        MKSC-22-0442.R1    -> revision 1
+        MKSC-22-0442.R2    -> revision 2
+
+    Grouping is done separately by journal.
+    """
+
+    latest = {}
 
     for manuscript in manuscripts:
 
-        status = " ".join(
-            manuscript.get("status", "").strip().lower().split()
+        manuscript_id = (
+            manuscript.get("manuscript_id") or ""
+        ).strip()
+
+        journal = manuscript.get("journal", "")
+
+        if not manuscript_id:
+            continue
+
+        match = re.match(
+            r"^(?P<base>.+?)(?:\.R(?P<revision>\d+))?$",
+            manuscript_id,
+            flags=re.IGNORECASE
         )
 
-        if status not in COMPLETED_STATUSES:
-            active.append(manuscript)
+        if match:
+            base_id = match.group("base")
+            revision = int(match.group("revision") or 0)
+        else:
+            base_id = manuscript_id
+            revision = 0
 
-    return sorted(
-        active,
-        key=lambda m: (
-            m.get("journal", ""),
-            parse_status_date(m.get("submitted_date")) or date.max
-        )
+        key = (journal, base_id)
+
+        if key not in latest:
+            latest[key] = (revision, manuscript)
+            continue
+
+        current_revision, current_manuscript = latest[key]
+
+        if revision > current_revision:
+            latest[key] = (revision, manuscript)
+
+        elif revision == current_revision:
+
+            # If duplicate records exist for the same version,
+            # retain the one checked most recently.
+            if (
+                manuscript.get("last_checked", "")
+                > current_manuscript.get("last_checked", "")
+            ):
+                latest[key] = (revision, manuscript)
+
+    return [
+        manuscript
+        for revision, manuscript in latest.values()
+    ]
+
+
+def get_active_manuscripts(manuscripts):
+
+    # First retain only the newest revision.
+    latest_manuscripts = get_latest_manuscript_versions(
+        manuscripts
     )
+
+    # Then remove completed manuscripts.
+    active_manuscripts = []
+
+    for manuscript in latest_manuscripts:
+
+        status = manuscript.get("status", "")
+
+        normalized_status = " ".join(
+            status.lower().split()
+        )
+
+        if normalized_status in COMPLETED_STATUSES:
+            continue
+
+        active_manuscripts.append(manuscript)
+
+    return active_manuscripts
 
 
 def build_weekly_summary(manuscripts):
